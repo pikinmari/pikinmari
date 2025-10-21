@@ -1,0 +1,193 @@
+git init
+*.pyc
+__pycache__
+env/
+.DS_Store
+.idea/
+vscode/
+venv/
+touch .gitignore
+import pygame
+from pygame.locals import *
+import pyaudio
+import numpy as np
+import time
+import random
+from scipy.signal import butter, lfilter
+
+# Настройки окна
+WIDTH, HEIGHT = 1200, 800
+FPS = 60
+
+# Цветовая палитра
+WHITE = (255, 255, 255)
+BLACK = (0, 0, 0)
+GREY = (128, 128, 128)
+LIGHT_GREY = (200, 200, 200)
+RED = (255, 0, 0)
+YELLOW = (255, 255, 0)
+
+# Частотный диапазон нот
+NOTES_FREQ = {
+    'C': 261.63,
+    'D': 293.66,
+    'E': 329.63,
+    'F': 349.23,
+    'G': 392.00,
+    'A': 440.00,
+    'B': 493.88
+}
+
+MIDI_NOTES = {
+    'C': 60, 'Db': 61, 'D': 62, 'Eb': 63, 'E': 64, 'F': 65, 'Gb': 66, 'G': 67, 'Ab': 68, 'A': 69, 'Bb': 70, 'B': 71
+}
+
+class NotePlayer:
+    def __init__(self):
+        self.pa = pyaudio.PyAudio()
+        self.stream = self.pa.open(
+            format=pyaudio.paFloat32,
+            channels=1,
+            rate=44100,
+            frames_per_buffer=1024,
+            output=True
+        )
+        self.eq_state = {'low': 0, 'mid': 0, 'high': 0}
+    
+    def butter_bandpass_filter(self, data, lowcut, highcut, fs, order=5):
+        nyq = 0.5 * fs
+        low = lowcut / nyq
+        high = highcut / nyq
+        b, a = butter(order, [low, high], btype='band')
+        y = lfilter(b, a, data)
+        return y
+    
+    def apply_eq(self, data):
+        filtered_data = self.butter_bandpass_filter(data, 100 + self.eq_state['low'], 2000 + self.eq_state['mid'], 44100)
+        return filtered_data
+    
+    def play_note(self, freq, duration=1):
+        t = np.linspace(0, duration, int(44100 * duration), endpoint=False)
+        wave = np.sin(2 * np.pi * freq * t).astype(np.float32)
+        processed_wave = self.apply_eq(wave)
+        self.stream.write(processed_wave.astype(np.float32).tobytes())
+
+    def close(self):
+        self.stream.stop_stream()
+        self.stream.close()
+        self.pa.terminate()
+
+class SynthApp:
+    def __init__(self):
+        pygame.init()
+        self.screen = pygame.display.set_mode((WIDTH, HEIGHT))
+        pygame.display.set_caption("Advanced Visual Synth")
+        self.clock = pygame.time.Clock()
+        self.note_player = NotePlayer()
+        self.current_note = None
+        self.notes = list(NOTES_FREQ.keys())
+        self.note_positions = {n: i * WIDTH // len(self.notes) for i, n in enumerate(self.notes)}
+        self.chords = {}
+        self.volume = 1.0
+        self.recording = []
+        self.is_recording = False
+        self.wave_trajectory = []
+    
+    def generate_chord(self, root_note):
+        intervals = [(root_note, 0), ('m3', 3), ('P5', 7)]
+        chord_freqs = [NOTES_FREQ[note] * pow(2, interval / 12) for note, interval in intervals]
+        return chord_freqs
+    
+    def handle_events(self):
+        for event in pygame.event.get():
+            if event.type == QUIT:
+                return False
+            
+            elif event.type == KEYDOWN:
+                pressed_key = chr(event.key).upper() if event.unicode.isalpha() and len(event.unicode) > 0 else ''
+                
+                if pressed_key in NOTES_FREQ:
+                    self.current_note = pressed_key
+                    freq = NOTES_FREQ[self.current_note]
+                    self.note_player.play_note(freq, duration=0.5)
+                    if self.is_recording:
+                        self.recording.append((freq, time.time()))
+                elif event.key == K_SPACE:
+                    if not self.is_recording:
+                        print("Запись началась...")
+                        self.is_recording = True
+                    else:
+                        print(f"Записано: {len(self.recording)} нот.")
+                        self.is_recording = False
+                elif event.key == K_UP:
+                    self.volume += 0.1
+                    print(f"Увеличили громкость до {self.volume:.2f}")
+                elif event.key == K_DOWN:
+                    self.volume -= 0.1
+                    print(f"Снизили громкость до {self.volume:.2f}")
+                elif event.key == K_LEFT:
+                    self.note_player.eq_state['low'] += 100
+                    print(f"Повышена низкая частота EQ на {self.note_player.eq_state['low']} Гц")
+                elif event.key == K_RIGHT:
+                    self.note_player.eq_state['mid'] += 100
+                    print(f"Повышена средняя частота EQ на {self.note_player.eq_state['mid']} Гц")
+            
+            elif event.type == MOUSEBUTTONDOWN:
+                pos = pygame.mouse.get_pos()
+                clicked_note = next((n for n in self.notes if abs(pos[0] - self.note_positions[n]) <= 50), None)
+                if clicked_note is not None:
+                    freq = NOTES_FREQ[clicked_note]
+                    self.note_player.play_note(freq, duration=0.5)
+                    if self.is_recording:
+                        self.recording.append((freq, time.time()))
+
+        return True
+    
+    def render_screen(self):
+        self.screen.fill(LIGHT_GREY)
+        font = pygame.font.SysFont(None, 48)
+        
+        # Отрисовка клавиш
+        for note in self.notes:
+            color = YELLOW if self.current_note == note else GREY
+            label = font.render(note, True, color)
+            rect = label.get_rect(center=(self.note_positions[note], HEIGHT//2))
+            self.screen.blit(label, rect)
+        
+        # Эквалайзер и индикаторы частот
+        eq_text = f'EQ Low: {self.note_player.eq_state["low"]}, Mid: {self.note_player.eq_state["mid"]}'
+        eq_label = font.render(eq_text, True, BLACK)
+        self.screen.blit(eq_label, (10, 10))
+        
+        # Индикатор записи
+        if self.is_recording:
+            recording_label = font.render("ЗАПИСЬ...", True, RED)
+            self.screen.blit(recording_label, (10, 50))
+        
+        # Волновой трекер
+        if len(self.wave_trajectory) > 0:
+            points = [(i, h) for i, h in enumerate(self.wave_trajectory[-100:])]
+            pygame.draw.lines(self.screen, BLUE, False, points, 2)
+        
+        pygame.display.flip()
+    
+    def update_wave_trajectory(self, new_height):
+        self.wave_trajectory.append(new_height)
+        if len(self.wave_trajectory) > 100:
+            self.wave_trajectory.pop(0)
+    
+    def run(self):
+        while self.handle_events():
+            self.render_screen()
+            self.clock.tick(FPS)
+        
+        self.note_player.close()
+        pygame.quit()
+
+if __name__ == "__main__":
+    app = SynthApp()
+curl https://raw.githubusercontent.com/github/gitignore/master/Python.gitignore > LICENSE
+    app.run()
+git add .
+git commit -m "Initial commit"
+git push -u origin main
